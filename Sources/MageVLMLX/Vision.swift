@@ -301,14 +301,21 @@ public final class MageViT: Module {
         super.init()
     }
 
-    /// Additive mask confining attention to each window; nil when there is a single block.
-    func blockDiagonalMask(cu: [Int], dtype: DType) -> MLXArray? {
-        guard cu.count > 2 else { return nil }
-        let total = cu[cu.count - 1]
-        var ids = [Int32](repeating: 0, count: total)
-        for i in 0 ..< (cu.count - 1) {
-            for p in cu[i] ..< cu[i + 1] { ids[p] = Int32(i) }
-        }
+    /// Additive mask confining attention to each temporal window; nil when there is one window.
+    ///
+    /// Window membership is derived from **each patch's own `t`**, not from the grid's `t·h·w`.
+    /// That distinction only shows up once selection makes the sequence sparse: a grid-derived
+    /// `cu_seqlens` describes the DENSE layout, so with 4096 kept patches out of 16128 it builds
+    /// a 16128-wide mask against a 4096-long sequence. MLX catches that as a broadcast failure —
+    /// but a subset that happened to be the right length would have silently mis-grouped
+    /// attention instead. Deriving from positions is correct for dense and sparse alike, and
+    /// reproduces the same windows in the dense case.
+    func windowMask(patchPositions: MLXArray, dtype: DType) -> MLXArray? {
+        let window = max(1, config.frameWindowsSize)
+        let ts = patchPositions[0..., 0].asArray(Int32.self)
+        let ids = ts.map { Int32(Int($0) / window) }
+        guard let lo = ids.min(), let hi = ids.max(), lo != hi else { return nil }
+        let total = ids.count
         let idArr = MLXArray(ids, [total])
         let same = expandedDimensions(idArr, axis: 1) .== expandedDimensions(idArr, axis: 0)
         let m = MLX.where(same, MLXArray(Float(0)), MLXArray(-Float.infinity)).asType(dtype)
@@ -331,8 +338,10 @@ public final class MageViT: Module {
 
         h = layernormPre(h)
 
-        let cu = buildCuSeqlens(grid: grid, totalPatches: totalPatches, fixedT: config.frameWindowsSize)
-        let mask = blockDiagonalMask(cu: cu, dtype: h.dtype)
+        precondition(patchPositions.dim(0) == totalPatches,
+                     "positions (\(patchPositions.dim(0))) must match patches (\(totalPatches)) — "
+                     + "after selection, pass the SELECTED positions, not the grid's")
+        let mask = windowMask(patchPositions: patchPositions, dtype: h.dtype)
 
         // Quirk 3: the final layer output is the tap.
         let sequenceOutput = encoder(h, mask: mask, rotaryPosEmb: freqs)

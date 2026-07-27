@@ -209,6 +209,95 @@ if args.contains("--positions") {
         Footprint.gb(base), Footprint.gb(floor), Footprint.gb(peak),
         Footprint.gb(peak &- floor), Double(GPU.peakMemory) / 1_073_741_824, r.tokensPerSecond))
 
+} else if let i = args.firstIndex(of: "--select-ablation"), args.count > i + 2 {
+    // THE Stage-0 question, finally askable: does codec-free patch selection change the ANSWER?
+    // Stage 0 could only measure agreement WITH the codec (+0.037 selection IoU over a
+    // persistence baseline). Agreement is a proxy; this compares model outputs.
+    //
+    // Three arms on identical frames, identical budget:
+    //   dense    — every patch (no selection): the upper bound
+    //   motion   — blocks ranked by inter-frame motion magnitude (the codec-free substitute)
+    //   uniform  — blocks ranked by a fixed pattern: the CONTROL that says whether the ranking
+    //              matters at all, or whether any budget-respecting subset would do
+    let modelDir = URL(fileURLWithPath: args[i + 1])
+    let videoURL = URL(fileURLWithPath: args[i + 2])
+    let question = args.count > i + 3 && !args[i + 3].hasPrefix("--") ? args[i + 3] : "Describe this video."
+    let frames = args.firstIndex(of: "--frames").map { Int(args[$0 + 1])! } ?? 16
+    let budget = args.firstIndex(of: "--budget").map { Int(args[$0 + 1])! } ?? 1024
+    let maxTokens = args.firstIndex(of: "--max-tokens").map { Int(args[$0 + 1])! } ?? 40
+
+    let config = try MageVLConfig.load(from: modelDir.appendingPathComponent("config.json"))
+    let model = MageVL(config)
+    try model.loadWeights(from: modelDir)
+    let tok = try await MageVLTokenizer(directory: modelDir)
+    let merge = config.visionConfig.spatialMergeSize
+
+    let sampled = try await MageVLVideoSampler().sample(url: videoURL, count: frames)
+    let proc = MageVLImageProcessor().budgeted(tokenBudget: 4096, frames: sampled.count)
+    let (pixels, grid) = proc.preprocessFrames(sampled)
+    let positions = PatchPositions.forGrid([grid], spatialMergeSize: merge)
+    let blocksPerFrame = (grid.h / merge) * (grid.w / merge)
+    print("grid t=\(grid.t) h=\(grid.h) w=\(grid.w) · blocks/frame=\(blocksPerFrame) "
+          + "· dense tokens=\(grid.t * blocksPerFrame) · budget=\(budget)")
+
+    // Motion magnitude: |frame_t - frame_{t-1}| on the decoded luma, at grid resolution.
+    // Deliberately the cheapest possible motion proxy — if the RANKING matters, even this should
+    // separate from the uniform control; if it does not, a better flow field will not save it.
+    var mag = [Float](repeating: 0, count: grid.t * grid.h * grid.w)
+    for t in 0 ..< sampled.count {
+        let cur = sampled[t], prev = sampled[max(0, t - 1)]
+        for by in 0 ..< grid.h {
+            for bx in 0 ..< grid.w {
+                let sy = by * cur.height / grid.h, sx = bx * cur.width / grid.w
+                let o = (sy * cur.width + sx) * 3
+                var d: Float = 0
+                for c in 0 ..< 3 { d += abs(Float(cur.rgb[o + c]) - Float(prev.rgb[o + c])) }
+                mag[t * grid.h * grid.w + by * grid.w + bx] = d / 3
+            }
+        }
+    }
+    let motionScores = PatchSelection.blockScores(
+        magnitude: mag, mapHeight: grid.h, mapWidth: grid.w, grid: grid, spatialMergeSize: merge)
+    let uniformScores = (0 ..< motionScores.count).map { Float(($0 * 7919) % 1000) / 1000 }
+
+    func run(_ label: String, keep: [Int]?) throws {
+        let (px, pos) = keep.map { PatchSelection.apply(pixelValues: pixels, positions: positions, keeping: $0) }
+            ?? (pixels, positions)
+        let tokens = px.dim(0) / (merge * merge)
+        let text = MageVLPrompt.renderVideo(
+            question: question, grid: grid, frameSeconds: sampled.map(\.seconds),
+            spatialMergeSize: merge)
+        // The prompt's image-pad count must match the KEPT token count, or the seam throws.
+        let padded = text.replacingOccurrences(
+            of: String(repeating: MageVLPrompt.imagePad, count: blocksPerFrame),
+            with: String(repeating: MageVLPrompt.imagePad, count: tokens / grid.t))
+        let ids = tok.encode(padded)
+        let t0 = Date()
+        let r = try model.generateWithPositions(
+            inputIds: MLXArray(ids.map { Int32($0) }, [1, ids.count]),
+            pixelValues: px, positions: pos, grid: grid,
+            maxTokens: maxTokens, eosIds: tok.eosIds)
+        print(String(format: "  %-8@ tokens=%5d  %.2fs  %@", label as NSString, tokens,
+                     Date().timeIntervalSince(t0), tok.decode(r.tokens) as NSString))
+    }
+
+    // How much of the budget is actually RANKED? The anchor frame is kept wholesale by both
+    // ranked arms, so at a tight budget it can consume nearly everything and the arms differ in
+    // a handful of tokens — an agreement that means nothing. --no-anchor sets anchorFrames to 0
+    // so 100% of the budget is ranked, which is the only clean test of whether ranking matters.
+    let anchors = args.contains("--no-anchor") ? 0 : 1
+    let anchorTokens = anchors * blocksPerFrame
+    let ranked = max(0, budget - anchorTokens)
+    print(String(format: "\nARMS (identical frames, budget=%d: %d anchor + %d RANKED = %.0f%% ranked)",
+                 budget, min(anchorTokens, budget), ranked, 100.0 * Double(ranked) / Double(budget)))
+    try run("dense", keep: nil)
+    try run("motion", keep: PatchSelection.keep(
+        blockScores: motionScores, grid: grid, spatialMergeSize: merge, tokenBudget: budget,
+        anchorFrames: anchors))
+    try run("uniform", keep: PatchSelection.keep(
+        blockScores: uniformScores, grid: grid, spatialMergeSize: merge, tokenBudget: budget,
+        anchorFrames: anchors))
+
 } else {
     print("usage: magevl-gate --positions | --preprocess <image> <out.f32> | --preprocess-raw <rgb8> <w> <h> <out.f32> | --decode <image> <out.bin> | --answer <modelDir> <image> [question] [--max-tokens N]")
 }
