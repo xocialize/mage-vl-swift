@@ -162,6 +162,28 @@ public struct MageVLConfig: Codable, Sendable {
         }
     }
 
+    /// Present when the checkpoint was quantized by `mlx_vlm.convert` (weights carry
+    /// `.scales`/`.biases` siblings and are stored as packed uint32).
+    public struct QuantizationSpec: Codable, Sendable {
+        public var groupSize: Int
+        public var bits: Int
+        public var mode: String
+
+        enum CodingKeys: String, CodingKey {
+            case groupSize = "group_size"
+            case bits
+            case mode
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            groupSize = try c.decodeIfPresent(Int.self, forKey: .groupSize) ?? 64
+            bits = try c.decodeIfPresent(Int.self, forKey: .bits) ?? 4
+            mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "affine"
+        }
+    }
+
+    public var quantization: QuantizationSpec?
     public var textConfig: TextConfiguration = .init()
     public var visionConfig: VisionConfiguration = .init()
     public var imageTokenId: Int = 151655
@@ -170,6 +192,7 @@ public struct MageVLConfig: Codable, Sendable {
     public var visionEndTokenId: Int = 151653
 
     enum CodingKeys: String, CodingKey {
+        case quantization
         case textConfig = "text_config"
         case visionConfig = "vision_config"
         case imageTokenId = "image_token_id"
@@ -184,6 +207,7 @@ public struct MageVLConfig: Codable, Sendable {
     /// every key, including ones Mage-VL's config.json omits.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        quantization = try c.decodeIfPresent(QuantizationSpec.self, forKey: .quantization)
         textConfig = try c.decodeIfPresent(TextConfiguration.self, forKey: .textConfig) ?? .init()
         visionConfig = try c.decodeIfPresent(VisionConfiguration.self, forKey: .visionConfig) ?? .init()
         imageTokenId = try c.decodeIfPresent(Int.self, forKey: .imageTokenId) ?? 151655

@@ -1,10 +1,29 @@
 import Foundation
 import MLXToolKit
 
+/// Which checkpoint to serve. QUANT-KEYED: the quant selects the repo, per the fleet's
+/// quant-variant WeightSourcing pattern.
+public enum MageVLQuant: String, Codable, Sendable, CaseIterable {
+    /// The upstream checkpoint, unmodified. 8.85 GB resident floor, 54.9 tok/s (image, M5 Max).
+    case bf16
+    /// mlx_vlm.convert affine int8 g64 (LM only; vision tower stays bf16). 5.00 GB floor,
+    /// 88.3 tok/s, greedy tokens byte-identical to bf16 AND to the PyTorch reference (48/48).
+    case int8
+
+    public var repo: String {
+        switch self {
+        case .bf16: return "microsoft/Mage-VL"
+        case .int8: return "mlx-community/Mage-VL-8bit"
+        }
+    }
+}
+
 /// Init-time configuration for `MageVLPackage` (C9).
 public struct MageVLConfiguration: PackageConfiguration, ModelStorable, WeightSourcing {
-    /// Upstream repo. Weights are Apache-2.0 on both layers (verified by raw-file fetch).
+    /// Kept for source compatibility; the served repo is `quant.repo`.
     public static let repo = "microsoft/Mage-VL"
+
+    public var quant: MageVLQuant
 
     /// Visual token budget for the video path. Upstream's own recipe is 4096 *post-merge* tokens
     /// for a 64-frame clip at 256px — i.e. 16384 patches folded 2x2. Kept configurable because
@@ -26,10 +45,12 @@ public struct MageVLConfiguration: PackageConfiguration, ModelStorable, WeightSo
     public var modelsRootDirectory: URL?
 
     public init(
+        quant: MageVLQuant = .bf16,
         visualTokenBudget: Int = 4096,
         frameCount: Int = 16,
         modelsRootDirectory: URL? = nil
     ) {
+        self.quant = quant
         self.visualTokenBudget = visualTokenBudget
         self.frameCount = frameCount
         self.modelsRootDirectory = modelsRootDirectory
@@ -38,11 +59,12 @@ public struct MageVLConfiguration: PackageConfiguration, ModelStorable, WeightSo
     // Hand-written so adding a field to a shipped configuration cannot break persisted
     // registrations: a synthesized decoder would make every new key REQUIRED.
     private enum CodingKeys: String, CodingKey {
-        case visualTokenBudget, frameCount
+        case quant, visualTokenBudget, frameCount
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        quant = try c.decodeIfPresent(MageVLQuant.self, forKey: .quant) ?? .bf16
         visualTokenBudget = try c.decodeIfPresent(Int.self, forKey: .visualTokenBudget) ?? 4096
         frameCount = try c.decodeIfPresent(Int.self, forKey: .frameCount) ?? 16
         modelsRootDirectory = nil
@@ -60,14 +82,21 @@ public struct MageVLConfiguration: PackageConfiguration, ModelStorable, WeightSo
     ///     Mamba/selective-scan primitive that does not exist in MLX-Swift yet.
     /// Together that is ~1.3 GB a first run would otherwise download and never open.
     public var weightSources: [WeightSource] {
-        [
+        // Quant-keyed: repo AND shard layout follow the quant. The hub ships sharded
+        // `model-*.safetensors` + an index; the mlx_vlm.convert artifact ships one
+        // `model.safetensors` and no index. A glob for a file the repo does not have would
+        // read as a never-satisfiable source under the MS-2 probe.
+        let shardGlobs: [String]
+        switch quant {
+        case .bf16: shardGlobs = ["model-*.safetensors", "model.safetensors.index.json"]
+        case .int8: shardGlobs = ["model.safetensors"]
+        }
+        return [
             WeightSource(
                 role: "main",
-                repo: Self.repo,
+                repo: quant.repo,
                 revision: nil,
-                matching: [
-                    "model-*.safetensors",
-                    "model.safetensors.index.json",
+                matching: shardGlobs + [
                     "config.json",
                     "generation_config.json",
                     "tokenizer.json",

@@ -6,12 +6,15 @@ import MLXNN
 public enum MageVLError: Error, CustomStringConvertible {
     case weightsNotFound(URL)
     case imageTokenCountMismatch(expected: Int, found: Int)
+    case unsupportedQuantization(String)
 
     public var description: String {
         switch self {
         case .weightsNotFound(let u): "Mage-VL weights not found at \(u.path)"
         case .imageTokenCountMismatch(let e, let f):
             "vision produced \(e) tokens but the prompt has \(f) image-token slots"
+        case .unsupportedQuantization(let mode):
+            "Mage-VL: quantization mode \(mode) is not supported (affine only)"
         }
     }
 }
@@ -99,9 +102,16 @@ public final class MageVL: Module {
 
     /// Remap the hub's key namespace and fix the conv layout.
     ///
-    ///     model.language_model.*  -> language_model.*
-    ///     model.visual.*          -> vision_tower.*
-    ///     lm_head.*               -> lm_head.*
+    /// Two source namespaces are accepted:
+    ///   * the HUB checkpoint (microsoft/Mage-VL):
+    ///       model.language_model.*  -> language_model.*
+    ///       model.visual.*          -> vision_tower.*
+    ///       lm_head.*               -> lm_head.*
+    ///   * an `mlx_vlm.convert` artifact (e.g. the int8 repo), which saves the PYTHON port's
+    ///     module tree — its LanguageModel nests the stack as `.model` and owns lm_head:
+    ///       language_model.model.*  -> language_model.*
+    ///       language_model.lm_head.* -> lm_head.*
+    ///       vision_tower.*           -> vision_tower.*  (already aligned)
     public func sanitize(weights: [String: MLXArray]) -> [String: MLXArray] {
         var out: [String: MLXArray] = [:]
         out.reserveCapacity(weights.count)
@@ -111,6 +121,10 @@ public final class MageVL: Module {
                 k = "language_model." + String(k.dropFirst("model.language_model.".count))
             } else if k.hasPrefix("model.visual.") {
                 k = "vision_tower." + String(k.dropFirst("model.visual.".count))
+            } else if k.hasPrefix("language_model.model.") {
+                k = "language_model." + String(k.dropFirst("language_model.model.".count))
+            } else if k.hasPrefix("language_model.lm_head.") {
+                k = "lm_head." + String(k.dropFirst("language_model.lm_head.".count))
             }
             var v = value
             // PyTorch Conv2d (O, I, kH, kW) -> MLX (O, kH, kW, I). Guarded on the input-channel
@@ -131,7 +145,9 @@ public final class MageVL: Module {
     public func loadWeights(from directory: URL) throws {
         let shards = try FileManager.default
             .contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            .filter { $0.lastPathComponent.hasPrefix("model-") && $0.pathExtension == "safetensors" }
+            // Both layouts: the hub ships sharded `model-0000N-of-0000M.safetensors`; an
+            // mlx_vlm.convert artifact ships a single `model.safetensors`.
+            .filter { $0.lastPathComponent.hasPrefix("model") && $0.pathExtension == "safetensors" }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         guard !shards.isEmpty else { throw MageVLError.weightsNotFound(directory) }
 
@@ -140,6 +156,23 @@ public final class MageVL: Module {
             for (k, v) in try MLX.loadArrays(url: shard) { raw[k] = v }
         }
         let weights = sanitize(weights: raw)
+
+        // Quantized checkpoint support (mlx_vlm.convert artifacts). Presence of `.scales`
+        // siblings is the ground truth for WHICH layers were quantized — the int8 artifact
+        // quantizes the LM (embed_tokens, all attention/MLP linears, lm_head) and leaves the
+        // vision tower bf16, and the predicate reproduces that split without hard-coding it.
+        // Structure must change BEFORE update(parameters:): a plain Linear has no `scales`
+        // parameter, so verify: [.all] against quantized weights would otherwise fail.
+        if let quant = config.quantization {
+            guard quant.mode == "affine" else {
+                throw MageVLError.unsupportedQuantization(quant.mode)
+            }
+            quantize(model: self, groupSize: quant.groupSize, bits: quant.bits, mode: .affine) {
+                path, module in
+                weights["\(path).scales"] != nil
+            }
+        }
+
         try update(parameters: ModuleParameters.unflattened(weights), verify: [.all])
         train(false)
         eval(self)

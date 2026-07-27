@@ -57,11 +57,19 @@ public final class MageVLPackage: ModelPackage {
                 // dominated by the LLM prefill, which is QUADRATIC in visual tokens (vision
                 // attention is only linear, being windowed over 4-frame groups). Declared at the
                 // default budget; a caller raising `visualTokenBudget` raises the peak sharply.
+                // int8 measured the same way (mlx_vlm affine g64, LM only): floor 5.00 GB
+                // (identical across image and video runs), activation unchanged vs bf16
+                // (3.0 / 14.2 GB — activations do not quantize), decode 88.3 tok/s image.
+                // Greedy tokens byte-identical to bf16 and to the PyTorch reference.
                 footprints: [
                     QuantFootprint(
                         quant: .bf16,
                         residentBytes: 9_500_000_000,
-                        peakActivationBytes: 14_500_000_000)
+                        peakActivationBytes: 14_500_000_000),
+                    QuantFootprint(
+                        quant: .int8,
+                        residentBytes: 5_200_000_000,
+                        peakActivationBytes: 14_500_000_000),
                 ],
                 requiredBackends: [.metalGPU],
                 os: OSRequirement(minMacOS: SemanticVersion(major: 26, minor: 0, patch: 0)),
@@ -101,9 +109,10 @@ public final class MageVLPackage: ModelPackage {
         // weights in place by the time load() runs. There is deliberately no package-local
         // WeightMaterializer — the engine executes, load() just loads.
         let hub = configuration.modelsRootDirectory.map { HubApi(downloadBase: $0) } ?? HubApi()
+        let source = configuration.weightSources[0]
         let dir = try await hub.snapshot(
-            from: Hub.Repo(id: MageVLConfiguration.repo),
-            matching: ["*.safetensors", "*.json", "*.txt", "*.jinja"]
+            from: Hub.Repo(id: source.repo),
+            matching: source.matching ?? ["*"]
         ) { progress, speed in
             WeightDownloadProgress.report(fraction: progress.fractionCompleted, bytesPerSecond: speed)
         }
