@@ -298,6 +298,51 @@ if args.contains("--positions") {
         blockScores: uniformScores, grid: grid, spatialMergeSize: merge, tokenBudget: budget,
         anchorFrames: anchors))
 
+} else if args.contains("--nax-probe") {
+    // NAX split-K GEMM probe (mlx#3797, fixed by #3810). On mlx-swift <= 0.31.6 with
+    // MLX_METAL_JIT=ON, a HALF-PRECISION matmul inside the window
+    //     M*N >= 2048^2   AND   K >= 10240   AND   K >= 3*max(M,N)
+    // returns garbage/NaN on M5-class GPUs. This stranded three ports as "mystery bf16
+    // instability" before it was recognised as one kernel bug.
+    //
+    // Probe by CONSTRUCTION, not by version number: run shapes inside and outside the window in
+    // bf16 and compare against an fp32 reference of the same data.
+    func probe(_ label: String, _ M: Int, _ N: Int, _ K: Int) {
+        let inWindow = (M * N >= 2048 * 2048) && K >= 10240 && K >= 3 * max(M, N)
+        // Deterministic pseudo-random (LCG) — reproducible, and avoids pulling MLXRandom into
+        // this target. A constant matrix would not exercise the accumulator the way real data does.
+        func lcg(_ n: Int, _ seed: UInt64) -> [Float] {
+            var x = seed
+            return (0 ..< n).map { _ in
+                x = x &* 6364136223846793005 &+ 1442695040888963407
+                return (Float(x >> 40) / Float(1 << 24) - 0.5) * 0.04
+            }
+        }
+        let a32 = MLXArray(lcg(M * K, 1), [M, K])
+        let b32 = MLXArray(lcg(K * N, 2), [K, N])
+        let ref = matmul(a32, b32)
+        let got = matmul(a32.asType(.bfloat16), b32.asType(.bfloat16)).asType(.float32)
+        eval(ref, got)
+        let diff = abs(ref - got).max().item(Float.self)
+        let scale = max(abs(ref).max().item(Float.self), 1e-9)
+        let rel = diff / scale
+        let nan = !(got .== got).all().item(Bool.self)  // NaN != NaN
+        // String(format:) with bare Swift Strings for %@ misaligns varargs — it printed the
+        // verdict in the nan column and nearly reported a live bug from clean data.
+        // Interpolation instead.
+        let verdict = (nan || rel > 0.25) ? "*** GARBAGE — NAX BUG LIVE ***" : "ok"
+        let relStr = String(format: "%.5f", Double(rel))
+        let pad = label.padding(toLength: 26, withPad: " ", startingAt: 0)
+        print("  \(pad) M=\(M) N=\(N) K=\(K)  window=\(inWindow ? "IN " : "out")  "
+              + "rel=\(relStr) nan=\(nan ? "yes" : "no")  \(verdict)")
+    }
+    print("NAX split-K probe (mlx-swift resolved 0.31.6 — the last AFFECTED version):")
+    probe("classic trigger", 2048, 2048, 12288)
+    probe("wider K", 2048, 2048, 16384)
+    probe("Mage-VL text down_proj", 8192, 2560, 9728)
+    probe("Mage-VL ViT fc2", 16128, 1024, 4096)
+    probe("Mage-VL lm_head", 1, 151936, 2560)
+
 } else {
     print("usage: magevl-gate --positions | --preprocess <image> <out.f32> | --preprocess-raw <rgb8> <w> <h> <out.f32> | --decode <image> <out.bin> | --answer <modelDir> <image> [question] [--max-tokens N]")
 }
