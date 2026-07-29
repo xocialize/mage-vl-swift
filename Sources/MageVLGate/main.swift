@@ -170,6 +170,12 @@ if args.contains("--positions") {
     let mediaURL = URL(fileURLWithPath: args[i + 2])
     let isVideo = mediaURL.pathExtension.lowercased() == "mp4" || mediaURL.pathExtension.lowercased() == "mov"
     let frames = args.firstIndex(of: "--frames").map { Int(args[$0 + 1])! } ?? 16
+    // MUST mirror `MageVLConfiguration`'s defaults AND be applied the way `run()` applies them.
+    // This bench used to call `preprocessFrames` directly while the package called `.budgeted(...)`
+    // first, so it measured an unbudgeted path production never takes — 32,640 patches instead of
+    // 16,128 — and that reading is what over-declared `peakActivationBytes` ~3x. A bench that does
+    // not walk the production path is worse than none: it yields a number that looks measured.
+    let memBudget = args.firstIndex(of: "--budget").map { Int(args[$0 + 1])! } ?? 4096
 
     let base = Footprint.physicalBytes()
     let config = try MageVLConfig.load(from: modelDir.appendingPathComponent("config.json"))
@@ -186,7 +192,8 @@ if args.contains("--positions") {
     let grid: (t: Int, h: Int, w: Int)
     if isVideo {
         let sampled = try await MageVLVideoSampler().sample(url: mediaURL, count: frames)
-        (pixels, grid) = proc.preprocessFrames(sampled)
+        (pixels, grid) = proc.budgeted(tokenBudget: memBudget, frames: sampled.count)
+            .preprocessFrames(sampled)
         ids = tok.encode(MageVLPrompt.renderVideo(
             question: "Describe this video.", grid: grid, frameSeconds: sampled.map(\.seconds),
             spatialMergeSize: config.visionConfig.spatialMergeSize))
@@ -204,8 +211,11 @@ if args.contains("--positions") {
     let peak = Footprint.physicalBytes()
 
     print(String(format:
-        "[MEM] mode=%@ patches=%d promptTokens=%d base=%.2fGB floor=%.2fGB peak=%.2fGB activation=%.2fGB mlxPeak=%.2fGB decode=%.1f tok/s",
-        isVideo ? "video" : "image", grid.t * grid.h * grid.w, ids.count,
+        "[MEM] mode=%@ frames=%d budget=%d patches=%d visualTokens=%d promptTokens=%d base=%.2fGB floor=%.2fGB peak=%.2fGB activation=%.2fGB mlxPeak=%.2fGB decode=%.1f tok/s",
+        isVideo ? "video" : "image", isVideo ? frames : 1, isVideo ? memBudget : 0,
+        grid.t * grid.h * grid.w,
+        PatchPositions.tokenCount([grid], spatialMergeSize: config.visionConfig.spatialMergeSize),
+        ids.count,
         Footprint.gb(base), Footprint.gb(floor), Footprint.gb(peak),
         Footprint.gb(peak &- floor), Double(GPU.peakMemory) / 1_073_741_824, r.tokensPerSecond))
 

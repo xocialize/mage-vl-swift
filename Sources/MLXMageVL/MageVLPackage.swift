@@ -44,32 +44,46 @@ public final class MageVLPackage: ModelPackage {
             provenance: Provenance(
                 sourceRepo: MageVLConfiguration.repo, revision: "main", tier: 1),
             requirements: RequirementsManifest(
-                // MEASURED on M5 Max, Release, one process per number, floor read POST-LOAD
-                // (`magevl-gate --mem-bench`):
+                // MEASURED on M5 Max, Release, ONE PROCESS PER NUMBER, floor read POST-LOAD, at
+                // the SHIPPED DEFAULTS (`visualTokenBudget` 4096, `frameCount` 16) via
+                // `magevl-gate --mem-bench`:
                 //
-                //   mode        patches  promptTok  floor    peak     activation
-                //   image         8,192      2,075  8.85 GB  11.70 GB   2.85 GB
-                //   video 16f    32,640      8,322  8.85 GB  23.02 GB  14.16 GB
-                //   video 32f    65,280     16,620  8.85 GB  52.25 GB  43.40 GB
+                //   quant  mode        patches  visualTok  floor    peak      activation
+                //   bf16   image         8,192      2,048  8.85 GB  11.70 GB    2.85 GB
+                //   bf16   video 16f    16,128      4,032  8.85 GB  14.63 GB    5.77 GB
+                //   int8   image         8,192      2,048  5.00 GB   8.01 GB    3.00 GB
+                //   int8   video 16f    16,128      4,032  5.00 GB  10.80 GB    5.79 GB
+                //   int8   video 32f    15,360      3,840  5.00 GB  10.58 GB    5.57 GB
                 //
-                // The floor is stable at 8.85 GB across all three — that consistency is the
-                // check that the measurement is sound. Activation is NOT a constant: it is
-                // dominated by the LLM prefill, which is QUADRATIC in visual tokens (vision
-                // attention is only linear, being windowed over 4-frame groups). Declared at the
-                // default budget; a caller raising `visualTokenBudget` raises the peak sharply.
-                // int8 measured the same way (mlx_vlm affine g64, LM only): floor 5.00 GB
-                // (identical across image and video runs), activation unchanged vs bf16
-                // (3.0 / 14.2 GB — activations do not quantize), decode 88.3 tok/s image.
-                // Greedy tokens byte-identical to bf16 and to the PyTorch reference.
+                // Floors are stable per quant across every mode — that consistency is the check
+                // that the measurement is sound. Activation is essentially identical across quants
+                // (5.77 vs 5.79) because activations do not quantize; it is dominated by LLM
+                // prefill, QUADRATIC in visual tokens, while vision attention is only linear
+                // (windowed over 4-frame groups). 32 frames costs slightly LESS than 16 at a fixed
+                // budget, because per-frame resolution drops to compensate — the BUDGET is the
+                // memory lever, not the frame count.
+                //
+                // These figures REPLACE a 14.16 GB activation that was declared through v0.2.0.
+                // That number was never wrong — it was measured at 32,640 patches, before video
+                // resolution was derived from `visualTokenBudget`, and simply never re-measured
+                // when the default changed. Confirmed by reproducing it exactly: this same bench
+                // at `--budget 8192` gives 32,640 patches and 14.19 GB. The lesson is that ANY
+                // change to how much work a request does invalidates the declared footprint.
+                //
+                // ⚠️ THE DECLARATION DESCRIBES THE DEFAULT CONFIGURATION. `visualTokenBudget` is
+                // caller-settable and is NOT bounded by this manifest: at 8192 the activation is a
+                // measured 14.19 GB, well past what the governor reserves here, so a caller who
+                // raises it can be admitted and then exceed the reserve. Raising the default, or
+                // clamping the budget to what is declared, is tracked as follow-up work.
                 footprints: [
                     QuantFootprint(
                         quant: .bf16,
                         residentBytes: 9_500_000_000,
-                        peakActivationBytes: 14_500_000_000),
+                        peakActivationBytes: 6_500_000_000),
                     QuantFootprint(
                         quant: .int8,
                         residentBytes: 5_200_000_000,
-                        peakActivationBytes: 14_500_000_000),
+                        peakActivationBytes: 6_500_000_000),
                 ],
                 requiredBackends: [.metalGPU],
                 os: OSRequirement(minMacOS: SemanticVersion(major: 26, minor: 0, patch: 0)),

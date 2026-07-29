@@ -35,20 +35,34 @@ assumed; `--preprocess-raw` takes the decoder back out of the comparison.
 
 ## Measured footprint
 
-M5 Max, Release, one process per number, floor read **post-load**:
+M5 Max, Release, one process per number, floor read **post-load**, at the shipped defaults
+(`visualTokenBudget` 4096, `frameCount` 16):
 
-| mode | patches | promptTok | floor | peak | activation | decode |
-|---|---|---|---|---|---|---|
-| image | 8,192 | 2,075 | 8.85 GB | 11.70 GB | 2.85 GB | 54.9 tok/s |
-| video 16f | 32,640 | 8,322 | 8.85 GB | 23.02 GB | 14.16 GB | 49.2 tok/s |
-| video 32f | 65,280 | 16,620 | 8.85 GB | 52.25 GB | 43.40 GB | 40.4 tok/s |
+| quant | mode | patches | visualTok | floor | peak | activation | decode |
+|---|---|---|---|---|---|---|---|
+| bf16 | image | 8,192 | 2,048 | 8.85 GB | 11.70 GB | 2.85 GB | 51.2 tok/s |
+| bf16 | video 16f | 16,128 | 4,032 | 8.85 GB | 14.63 GB | 5.77 GB | 50.2 tok/s |
+| int8 | image | 8,192 | 2,048 | 5.00 GB | 8.01 GB | 3.00 GB | 85.7 tok/s |
+| int8 | video 16f | 16,128 | 4,032 | 5.00 GB | 10.80 GB | 5.79 GB | 80.0 tok/s |
+| int8 | video 32f | 15,360 | 3,840 | 5.00 GB | 10.58 GB | 5.57 GB | 82.7 tok/s |
 
-The floor is identical across all three — that stability is the evidence the measurement is sound.
+The floor is identical per quant across every mode — that stability is the evidence the
+measurement is sound. Activation is the same on both quants (5.77 vs 5.79) because **activations
+do not quantize**; only the resident floor moves.
 
-**Activation is not a constant.** Vision attention is linear in frames (windowed over 4-frame
-groups) but LLM prefill is quadratic in visual tokens, so doubling frames roughly triples
-activation. The **token budget** is the real memory lever, which is why `frameCount` defaults to
-16 and the video path derives per-frame resolution from `visualTokenBudget`.
+**The budget is the memory lever, not the frame count.** LLM prefill is quadratic in visual
+tokens while vision attention is only linear (windowed over 4-frame groups) — so at a fixed
+budget, 32 frames costs slightly *less* than 16 (5.57 vs 5.79 GB), because per-frame resolution
+drops to compensate and yields fewer visual tokens. Raising the budget is what costs: the same
+16-frame clip at `--budget 8192` is 32,640 patches and a measured **14.19 GB**.
+
+> **These numbers changed in v0.3.0.** Through v0.2.0 this table read 14.16 GB for video 16f, and
+> the manifest declared 14.5 GB of activation. That figure was measured honestly — at 32,640
+> patches, *before* video resolution was derived from `visualTokenBudget` — and was simply never
+> re-measured when the default changed. The `--mem-bench` harness had also drifted from the
+> package: it called `preprocessFrames` directly while `run()` called `.budgeted(...)` first, so it
+> kept reproducing the pre-budget number. Both are fixed. Any change to how much work a request
+> does invalidates a declared footprint.
 
 Sanity check on that derivation: budget 4096 over 64 frames yields 256×256 per frame — exactly
 the "64 frames at resolution 256, 4096-token budget" the Mage-ViT card describes.
