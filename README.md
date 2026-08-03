@@ -113,7 +113,12 @@ selection IoU over a persistence baseline, 9/10 clips. That is agreement with th
 an effect on answers — which was unmeasurable until this package existed. It lands as a mode once
 that question is settled on answers.
 
-## Licence
+## Licence & weight sourcing
 
-Port code Apache-2.0. Weights Apache-2.0 (microsoft/Mage-VL) — both layers verified by raw-file
-fetch, not from a badge.
+Port code Apache-2.0. Weights Apache-2.0 (upstream `microsoft/Mage-VL`) — both layers verified by
+raw-file fetch, not from a badge.
+
+The bf16 `WeightSource` serves **`xocialize/Mage-VL`**, a verbatim revision-pinned mirror of the
+upstream repo (fleet weight-durability rule: shipped sources never point at a third-party
+namespace — the upstream org relocated its Mage-Flow family without redirects and broke every
+referencing consumer). int8 serves `mlx-community/Mage-VL-8bit`.

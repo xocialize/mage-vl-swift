@@ -11,8 +11,14 @@ public enum MageVLQuant: String, Codable, Sendable, CaseIterable {
     case int8
 
     public var repo: String {
+        // 🚨 Weight-durability rule (mlx-porting skill, Step 8): a shipped WeightSource never
+        // points at a third-party namespace. `xocialize/Mage-VL` is a verbatim mirror of
+        // `microsoft/Mage-VL` (revision pinned in its card) — the upstream org relocated its
+        // whole Mage-Flow family without redirects on 2026-08-03 and every referencing
+        // consumer broke; this repo is the insurance against a repeat. int8 lives on
+        // mlx-community, which is the fleet's accepted common namespace.
         switch self {
-        case .bf16: return "microsoft/Mage-VL"
+        case .bf16: return "xocialize/Mage-VL"
         case .int8: return "mlx-community/Mage-VL-8bit"
         }
     }
@@ -20,7 +26,10 @@ public enum MageVLQuant: String, Codable, Sendable, CaseIterable {
 
 /// Init-time configuration for `MageVLPackage` (C9).
 public struct MageVLConfiguration: PackageConfiguration, ModelStorable, WeightSourcing {
-    /// Kept for source compatibility; the served repo is `quant.repo`.
+    /// The TRUE upstream — feeds `Provenance.sourceRepo`, so it stays `microsoft/*` even though
+    /// the served bf16 source is the `xocialize/Mage-VL` mirror. Provenance records identity;
+    /// `quant.repo` records where bytes come from. Conflating them is how a mirror silently
+    /// launders its origin.
     public static let repo = "microsoft/Mage-VL"
 
     public var quant: MageVLQuant
