@@ -28,7 +28,7 @@ let package = Package(
     dependencies: [
         // 0.36.0 = the C14 inference-mode gate; supersets 0.27.0's CAN gate and 0.32.0's
         // engine-executed materialisation (contract 1.24.0 — no package-local WeightMaterializer).
-        .package(url: "https://github.com/xocialize/mlx-engine-swift", from: "0.36.0"),
+        .package(url: "https://github.com/xocialize/mlx-engine-swift", from: "0.55.0"),
         .package(url: "https://github.com/ml-explore/mlx-swift.git", from: "0.30.0"),
         .package(url: "https://github.com/huggingface/swift-transformers", from: "1.1.6"),
         // KVCache / createAttentionMask / THW come from MLXLMCommon — the same pin

@@ -217,7 +217,17 @@ if args.contains("--positions") {
         PatchPositions.tokenCount([grid], spatialMergeSize: config.visionConfig.spatialMergeSize),
         ids.count,
         Footprint.gb(base), Footprint.gb(floor), Footprint.gb(peak),
-        Footprint.gb(peak &- floor), Double(GPU.peakMemory) / 1_073_741_824, r.tokensPerSecond))
+        Footprint.gb(peak &- floor), Double(Memory.peakMemory) / 1_073_741_824, r.tokensPerSecond))
+    // The line above is the historical format and its GB column is GiB (`Footprint.gb` divides by
+    // 1024^3). The manifest declares BYTES and the engine's own logs divide by 1e9, so the figure a
+    // declaration is written from is THIS line. The registry row's "14.19 GB" was read off the GiB
+    // column: re-measured 2026-09-12 it is 15,237,497,360 bytes, and the two resident floors that
+    // were transcribed the same way (9.5e9 / 5.2e9) both sat below what was measured (9.507e9 /
+    // 5.372e9). Never transcribe the GiB column into a manifest.
+    print(String(format:
+        "[MEM-BYTES] floorBytes=%llu peakBytes=%llu activationBytes=%llu (decimal: floor %.3f GB · peak %.3f GB · activation %.3f GB)",
+        floor, peak, peak &- floor,
+        Double(floor) / 1e9, Double(peak) / 1e9, Double(peak &- floor) / 1e9))
 
 } else if let i = args.firstIndex(of: "--select-ablation"), args.count > i + 2 {
     // THE Stage-0 question, finally askable: does codec-free patch selection change the ANSWER?

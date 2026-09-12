@@ -35,34 +35,61 @@ assumed; `--preprocess-raw` takes the decoder back out of the comparison.
 
 ## Measured footprint
 
-M5 Max, Release, one process per number, floor read **post-load**, at the shipped defaults
-(`visualTokenBudget` 4096, `frameCount` 16):
+M5 Max, Release, **one process per number**, `phys_footprint` read **post-load** for the floor
+(`magevl-gate --mem-bench`). Re-measured 2026-09-12 in **bytes** (GB = 10⁹, the unit the manifest
+declares and the engine logs in):
 
-| quant | mode | patches | visualTok | floor | peak | activation | decode |
+| quant | mode | budget | patches | visualTok | floor | peak | activation |
 |---|---|---|---|---|---|---|---|
-| bf16 | image | 8,192 | 2,048 | 8.85 GB | 11.70 GB | 2.85 GB | 51.2 tok/s |
-| bf16 | video 16f | 16,128 | 4,032 | 8.85 GB | 14.63 GB | 5.77 GB | 50.2 tok/s |
-| int8 | image | 8,192 | 2,048 | 5.00 GB | 8.01 GB | 3.00 GB | 85.7 tok/s |
-| int8 | video 16f | 16,128 | 4,032 | 5.00 GB | 10.80 GB | 5.79 GB | 80.0 tok/s |
-| int8 | video 32f | 15,360 | 3,840 | 5.00 GB | 10.58 GB | 5.57 GB | 82.7 tok/s |
+| bf16 | video 16f | 4096 | 16,128 | 4,032 | 9.507 GB | 15.703 GB | 6.196 GB |
+| bf16 | video 16f | 8192 | 32,640 | 8,160 | 9.506 GB | 24.715 GB | **15.208 GB** |
+| int8 | video 16f | 4096 | 16,128 | 4,032 | 5.372 GB | 11.589 GB | 6.216 GB |
+| int8 | video 16f | 8192 | 32,640 | 8,160 | 5.372 GB | 20.609 GB | **15.237 GB** |
+| bf16 | image at the cap (2560×1600) | — | 15,484 | 3,871 | 9.506 GB | 13.657 GB | 4.151 GB |
+| int8 | image at the cap (2560×1600) | — | 15,484 | 3,871 | 5.372 GB | 9.616 GB | 4.244 GB |
 
-The floor is identical per quant across every mode — that stability is the evidence the
-measurement is sound. Activation is the same on both quants (5.77 vs 5.79) because **activations
-do not quantize**; only the resident floor moves.
+> **The unit changed in v0.4.0.** The table this replaces — and the registry row, and AB-A-0073 —
+> quoted the bench's `GB` column, which divides by 1024³. "8.85 / 5.00 / 5.77 / 5.79 / 14.19 GB"
+> were GiB, and the resident declarations transcribed from them (9.5e9 / 5.2e9) sat *below* the
+> measured floors (9.507e9 / 5.372e9). Every GiB figure re-measured to the hundredth; only the
+> unit was wrong. `--mem-bench` now prints a `[MEM-BYTES]` line, and that is the line a declaration
+> is written from.
+
+The floor is identical per quant across every mode (three reads each, all within 0.5 MB) — that
+stability is the evidence the measurement is sound. Activation is the same on both quants
+(6.20 vs 6.22 GB) because **activations do not quantize**; only the resident floor moves.
 
 **The budget is the memory lever, not the frame count.** LLM prefill is quadratic in visual
 tokens while vision attention is only linear (windowed over 4-frame groups) — so at a fixed
-budget, 32 frames costs slightly *less* than 16 (5.57 vs 5.79 GB), because per-frame resolution
-drops to compensate and yields fewer visual tokens. Raising the budget is what costs: the same
-16-frame clip at `--budget 8192` is 32,640 patches and a measured **14.19 GB**.
+budget, 32 frames costs slightly *less* than 16 (5.57 vs 5.79 GiB in the July measurement),
+because per-frame resolution drops to compensate and yields fewer visual tokens. Raising the
+budget is what costs: the same 16-frame clip at `--budget 8192` is 32,640 patches and **15.2 GB**.
+A single image is bounded by the processor's `maxPixels` cap instead of the budget (3,906 tokens;
+a 2560×1600 frame lands at 3,871) and is *cheaper* per token than video: 4.2 GB at the cap.
 
-> **These numbers changed in v0.3.0.** Through v0.2.0 this table read 14.16 GB for video 16f, and
-> the manifest declared 14.5 GB of activation. That figure was measured honestly — at 32,640
-> patches, *before* video resolution was derived from `visualTokenBudget` — and was simply never
-> re-measured when the default changed. The `--mem-bench` harness had also drifted from the
-> package: it called `preprocessFrames` directly while `run()` called `.budgeted(...)` first, so it
-> kept reproducing the pre-budget number. Both are fixed. Any change to how much work a request
-> does invalidates a declared footprint.
+### The declaration (contract 1.41.0)
+
+Activation is declared as a **function of `visualTokenBudget`** (`ActivationScaling`, axis
+`visualTokens`), beside the scalar rather than instead of it:
+
+- **Quant-keyed**, both quants: the chord from (0, 0) through the measured ceiling —
+  `16.0e9 / 8192` bytes per token, ceiling **8192**, scalar 16.0 GB *at* the ceiling (5 % over the
+  15.24 GB measured; prefill is convex in tokens, so the chord sits above every measured point
+  below it, which the suite pins against the receipts above).
+- **Lane**, derived from the configuration (`FootprintConfigured`): budgets up to 4096 keep the
+  reserve they have always had — 6.5 GB at the shipped default (4.6 % over the 6.22 GB measured) —
+  and budgets above it take the measured chord's value, with the lane's ceiling equal to the
+  budget, so FIT-2 holds for *every* budget rather than only at the two measured points. The lane
+  covers `max(budget, 3906)` so a budget below the image cap cannot under-reserve an image
+  request. The resident hint is the configured quant's floor (9.7 / 5.5 GB), which also stops the
+  governor's largest-that-fits fallback from charging an int8 registration bf16's floor.
+- **Workload** (`WorkloadDeclaring`): the budget *is* the workload for every request on both
+  surfaces. A configuration registered above **8192** has every run refused by the engine *before
+  load* with `EngineError.workloadExceedsDeclaredCeiling` — the engine clamps; the package never
+  silently lowers the budget. Widening the envelope means measuring it, in `MageVLFootprint`.
+
+`FootprintConformance` (FIT-1/2/3) runs in the suite for the default and for nine budgets on both
+quants; the refusal is exercised through a real `MLXServeEngine` with nothing loaded.
 
 Sanity check on that derivation: budget 4096 over 64 frames yields 256×256 per frame — exactly
 the "64 frames at resolution 256, 4096-token budget" the Mage-ViT card describes.
@@ -90,10 +117,15 @@ let vid = try await engine.run(
     VideoAnalysisRequest(video: video, prompt: "Describe this video.")) as! VideoAnalysisResponse
 ```
 
+`visualTokenBudget` is measured up to 8192. Register above that and every `run()` throws
+`EngineError.workloadExceedsDeclaredCeiling(package:axis: .visualTokens, requested:ceiling: 8192)`
+before any weight is read; `engine.machineFitAdvisory(.videoAnalysis, workload:)` answers the
+fit question for a budget you are considering.
+
 ## Gates
 
 ```bash
-swift test                                      # 17 offline: positions · manifest · CAN · INF · MAT
+swift test --build-system swiftbuild            # 26 offline: positions · manifest · CAN · INF · MAT · FIT
 swift run -c release magevl-gate --answer <modelDir> <image.jpg>
 swift run -c release magevl-gate --answer-video <modelDir> <clip.mp4> --frames 16 --budget 4096
 swift run -c release magevl-gate --mem-bench <modelDir> <media>     # one process per number

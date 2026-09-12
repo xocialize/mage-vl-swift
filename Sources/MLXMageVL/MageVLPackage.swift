@@ -44,16 +44,24 @@ public final class MageVLPackage: ModelPackage {
             provenance: Provenance(
                 sourceRepo: MageVLConfiguration.repo, revision: "main", tier: 1),
             requirements: RequirementsManifest(
-                // MEASURED on M5 Max, Release, ONE PROCESS PER NUMBER, floor read POST-LOAD, at
-                // the SHIPPED DEFAULTS (`visualTokenBudget` 4096, `frameCount` 16) via
-                // `magevl-gate --mem-bench`:
+                // MEASURED on M5 Max, Release, ONE PROCESS PER NUMBER, floor read POST-LOAD, via
+                // `magevl-gate --mem-bench` (`phys_footprint`), re-measured 2026-09-12 in BYTES.
+                // ⚠️ The gate's historical GB column is GiB (÷1024³); through v0.3.1 those figures
+                // were transcribed into this manifest as decimal, which put both resident
+                // declarations BELOW the measured floor. Declarations are written from the
+                // `[MEM-BYTES]` line now; `MageVLFootprint` is where the byte figures live.
                 //
-                //   quant  mode        patches  visualTok  floor    peak      activation
-                //   bf16   image         8,192      2,048  8.85 GB  11.70 GB    2.85 GB
-                //   bf16   video 16f    16,128      4,032  8.85 GB  14.63 GB    5.77 GB
-                //   int8   image         8,192      2,048  5.00 GB   8.01 GB    3.00 GB
-                //   int8   video 16f    16,128      4,032  5.00 GB  10.80 GB    5.79 GB
-                //   int8   video 32f    15,360      3,840  5.00 GB  10.58 GB    5.57 GB
+                //   quant  mode         budget  patches  visualTok  floor (B)      peak (B)        activation (B)   (GiB)
+                //   bf16   video 16f     4096   16,128      4,032   9,506,561,416  15,702,532,064   6,195,970,648   5.77
+                //   bf16   video 16f     8192   32,640      8,160   9,506,233,736  24,714,583,696  15,208,349,960  14.16
+                //   int8   video 16f     4096   16,128      4,032   5,372,268,984  11,588,506,760   6,216,237,776   5.79
+                //   int8   video 16f     8192   32,640      8,160   5,371,957,736  20,609,455,096  15,237,497,360  14.19
+                //   bf16   image (cap)      —   15,484      3,871   9,506,315,680  13,656,956,944   4,150,641,264   3.87
+                //   int8   image (cap)      —   15,484      3,871   5,372,416,488   9,615,954,744   4,243,538,256   3.95
+                //   (2026-07: image dog.jpg 8,192 patches / 2,048 tok → 2.85 / 3.00 GiB; int8
+                //    video 32f @4096 → 15,360 patches / 3,840 tok → 5.57 GiB — same clip, same
+                //    harness; the 16f/4096 and 8192 rows above reproduce the July GiB figures
+                //    to the hundredth.)
                 //
                 // Floors are stable per quant across every mode — that consistency is the check
                 // that the measurement is sound. Activation is essentially identical across quants
@@ -61,29 +69,35 @@ public final class MageVLPackage: ModelPackage {
                 // prefill, QUADRATIC in visual tokens, while vision attention is only linear
                 // (windowed over 4-frame groups). 32 frames costs slightly LESS than 16 at a fixed
                 // budget, because per-frame resolution drops to compensate — the BUDGET is the
-                // memory lever, not the frame count.
-                //
-                // These figures REPLACE a 14.16 GB activation that was declared through v0.2.0.
-                // That number was never wrong — it was measured at 32,640 patches, before video
-                // resolution was derived from `visualTokenBudget`, and simply never re-measured
-                // when the default changed. Confirmed by reproducing it exactly: this same bench
-                // at `--budget 8192` gives 32,640 patches and 14.19 GB. The lesson is that ANY
+                // memory lever, not the frame count. The lesson that produced the 8192 row: ANY
                 // change to how much work a request does invalidates the declared footprint.
                 //
-                // ⚠️ THE DECLARATION DESCRIBES THE DEFAULT CONFIGURATION. `visualTokenBudget` is
-                // caller-settable and is NOT bounded by this manifest: at 8192 the activation is a
-                // measured 14.19 GB, well past what the governor reserves here, so a caller who
-                // raises it can be admitted and then exceed the reserve. Raising the default, or
-                // clamping the budget to what is declared, is tracked as follow-up work.
+                // ACTIVATION IS A FUNCTION OF THE BUDGET (contract 1.41.0, AB-A-0073). The scalar
+                // on each footprint is the activation AT THE MEASURED CEILING (budget 8192), and
+                // `activationScaling` is the chord from (0, 0) through that point — prefill is
+                // quadratic in visual tokens, so the chord sits on or above every point below the
+                // ceiling (rule 1 of `ActivationScaling`) and FIT-2 holds: the scalar covers the
+                // model at the ceiling (16.0e9 declared over 15.24e9 measured, the same ~5 %
+                // margin class the default lane carries). What admission actually reserves is the LANE pair
+                // `MageVLConfiguration` derives from its budget (`FootprintConfigured`): 6.5 GB at
+                // the shipped 4096, the chord's value at any budget up to 8192. And because the
+                // configuration adopts `WorkloadDeclaring` — the budget IS the workload for every
+                // request — a configuration registered above 8192 is refused by the engine BEFORE
+                // load (`EngineError.workloadExceedsDeclaredCeiling`). That closes the hazard this
+                // block used to carry: a caller raising the budget to 8192 was admitted against
+                // 6.5 GB and then needed 15.2 GB. Widening the envelope means measuring it, in
+                // `MageVLFootprint`, in the same change.
                 footprints: [
                     QuantFootprint(
                         quant: .bf16,
-                        residentBytes: 9_500_000_000,
-                        peakActivationBytes: 6_500_000_000),
+                        residentBytes: MageVLFootprint.residentBytes(for: .bf16),
+                        peakActivationBytes: MageVLFootprint.activationBytesAtCeiling,
+                        activationScaling: MageVLFootprint.measuredChord),
                     QuantFootprint(
                         quant: .int8,
-                        residentBytes: 5_200_000_000,
-                        peakActivationBytes: 6_500_000_000),
+                        residentBytes: MageVLFootprint.residentBytes(for: .int8),
+                        peakActivationBytes: MageVLFootprint.activationBytesAtCeiling,
+                        activationScaling: MageVLFootprint.measuredChord),
                 ],
                 requiredBackends: [.metalGPU],
                 os: OSRequirement(minMacOS: SemanticVersion(major: 26, minor: 0, patch: 0)),

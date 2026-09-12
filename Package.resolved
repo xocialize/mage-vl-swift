@@ -1,6 +1,15 @@
 {
-  "originHash" : "9a79d3b20d1d18dd72bba5fdfa9d6ba0623ce5ae9d5b17613885f76b2f3bc466",
+  "originHash" : "57947402cf8e487faaacc98cfb0dee952439f7cff316fae9e3863ddd6f27a869",
   "pins" : [
+    {
+      "identity" : "designscaffold",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/xocialize/DesignScaffold",
+      "state" : {
+        "revision" : "ef7826f445243ab13d1eed19f51dc38ec0b532ee",
+        "version" : "0.23.0"
+      }
+    },
     {
       "identity" : "eventsource",
       "kind" : "remoteSourceControl",
@@ -15,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/xocialize/mlx-engine-swift",
       "state" : {
-        "revision" : "3d0ecb9ac16fe74be395671c9c16f3be746cae65",
-        "version" : "0.37.0"
+        "revision" : "b6a33000c2760d46201f9a772124fd70e9ca64bc",
+        "version" : "0.55.0"
       }
     },
     {

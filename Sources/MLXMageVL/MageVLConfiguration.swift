@@ -120,3 +120,50 @@ public struct MageVLConfiguration: PackageConfiguration, ModelStorable, WeightSo
         ]
     }
 }
+
+// MARK: - The activation axis (contract 1.41.0, AB-A-0073)
+
+extension MageVLConfiguration {
+    /// The visual tokens ONE request can spend under this configuration — the workload in the
+    /// units of the declared axis. The video path is bounded by `visualTokenBudget`
+    /// (`budgeted(tokenBudget:frames:)` derives per-frame resolution from it); the image path is
+    /// bounded by the processor's `maxPixels` cap and ignores the budget entirely. The lane is
+    /// sized for whichever is larger, so a budget below the image cap cannot under-reserve an
+    /// image request. At the shipped default (4096 > 3,906) this IS the budget.
+    public var declaredVisualTokens: Int {
+        max(visualTokenBudget, MageVLFootprint.imageTokenCap)
+    }
+}
+
+extension MageVLConfiguration: FootprintConfigured {
+    /// The configured checkpoint's floor. `quant` here is the package's own `MageVLQuant`, not the
+    /// engine's `Quant`, so this configuration cannot adopt `QuantConfigured`; without this hint
+    /// the governor falls back to largest-that-fits and charges an int8 registration bf16's 9.5 GB
+    /// on any machine where bf16 fits (and a bf16 registration int8's 5.2 GB where it does not).
+    public var residentBytesHint: UInt64? {
+        MageVLFootprint.residentBytes(for: quant)
+    }
+
+    /// The lane reserve, derived from the budget: 6.5 GB at the shipped 4096, the measured chord's
+    /// value at any budget up to 8192, and the 8192 figure above it (where nothing runs).
+    public var peakActivationBytesHint: UInt64? {
+        MageVLFootprint.lane(tokens: declaredVisualTokens).reserveBytes
+    }
+
+    /// The lane's declaration, paired with the reserve above so FIT-2 holds for this budget.
+    public var activationScalingHint: ActivationScaling? {
+        MageVLFootprint.lane(tokens: declaredVisualTokens).scaling
+    }
+}
+
+extension MageVLConfiguration: WorkloadDeclaring {
+    /// The budget IS the workload, for every request on both surfaces: it is configuration, not a
+    /// request field, so every run under this registration spends the same tokens. A configuration
+    /// registered above the measured 8192 ceiling therefore has every run refused by the engine
+    /// BEFORE load (`EngineError.workloadExceedsDeclaredCeiling`) — the "clamp" half of the
+    /// registry's open item, done by the engine rather than by the package silently lowering the
+    /// budget. Never `nil`: there is no request this configuration cannot cost.
+    public func workloadUnits(for request: any CapabilityRequest) -> Double? {
+        Double(declaredVisualTokens)
+    }
+}
