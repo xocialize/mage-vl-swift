@@ -29,6 +29,13 @@ Three-way, on the model's own `examples/dog.jpg`:
 | Preprocessing vs `AutoProcessor` | max\|Δ\| **2.4e-7** on identical decoded pixels |
 | e2e greedy tokens | **48/48 identical** |
 
+> **Measured on mlx-swift 0.31.6.** Since 0.5.0 this package builds on the fleet's mlx-swift
+> 0.33.x fork, and there the same greedy run leaves the reference text: int8 from token 30,
+> bf16 from token 36 of 48 (2026-11-29; both answers still describe the picture). The package's
+> source is not the cause: 0.4.1 and 0.5.0 give identical tokens on the same stack. Whether it is
+> a near-tie flip or a numeric regression is open (AB-T-0701); read the e2e row as 0.31.6's until
+> that closes.
+
 The residual on the file-input preprocessing path (max\|Δ\| 1.4e-1, cos 0.9999318) is the
 **JPEG decoder** — CoreGraphics vs libjpeg differ by mean 0.56 / max 10 levels. Quantified, not
 assumed; `--preprocess-raw` takes the decoder back out of the comparison.
@@ -83,6 +90,13 @@ Activation is declared as a **function of `visualTokenBudget`** (`ActivationScal
   covers `max(budget, 3906)` so a budget below the image cap cannot under-reserve an image
   request. The resident hint is the configured quant's floor (9.7 / 5.5 GB), which also stops the
   governor's largest-that-fits fallback from charging an int8 registration bf16's floor.
+- **Quant** (`QuantConfigured`, since 0.5.0): the configuration reports its checkpoint as the
+  engine's `Quant` (`int8` → `.int8`, `bf16` → `.bf16`), so `ResolvedLane(manifest:configuration:)`
+  names the lane's own footprint row. Before 0.5.0 the int8 lane resolved with `quant: nil` and
+  `footprintQuant: "bf16"`, with the int8 bytes. The bytes are unchanged; they come from the hints.
+  **Source change in 0.5.0:** `configuration.quant` is now the engine's `Quant`; the package's
+  own `MageVLQuant` is `configuration.checkpoint`. `MageVLConfiguration(quant: .int8)`,
+  `configuration.quant.rawValue` and the persisted `quant` key are unchanged.
 - **Workload** (`WorkloadDeclaring`): the budget *is* the workload for every request on both
   surfaces. A configuration registered above **8192** has every run refused by the engine *before
   load* with `EngineError.workloadExceedsDeclaredCeiling` — the engine clamps; the package never
@@ -125,7 +139,7 @@ fit question for a budget you are considering.
 ## Gates
 
 ```bash
-swift test --build-system swiftbuild            # 26 offline: positions · manifest · CAN · INF · MAT · FIT
+swift test --build-system swiftbuild            # 30 offline: positions · manifest · CAN · INF · MAT · FIT · lane
 swift run -c release magevl-gate --answer <modelDir> <image.jpg>
 swift run -c release magevl-gate --answer-video <modelDir> <clip.mp4> --frames 16 --budget 4096
 swift run -c release magevl-gate --mem-bench <modelDir> <media>     # one process per number

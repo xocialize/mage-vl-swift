@@ -28,14 +28,23 @@ let package = Package(
     dependencies: [
         // 0.36.0 = the C14 inference-mode gate; supersets 0.27.0's CAN gate and 0.32.0's
         // engine-executed materialisation (contract 1.24.0 — no package-local WeightMaterializer).
-        .package(url: "https://github.com/xocialize/mlx-engine-swift", from: "0.55.0"),
-        .package(url: "https://github.com/ml-explore/mlx-swift.git", from: "0.30.0"),
+        // ≥0.82.1: `ResolvedLane` (contract 1.57.0, engine 0.72.0) is what the lane-label test
+        // reads (AB-A-0219), and from 0.74.1 the engine takes mlx-swift from the fleet's fork, so
+        // the floor is the fleet's 0.33.1 wave (AB-D-0264) rather than the first engine that
+        // would compile.
+        .package(url: "https://github.com/xocialize/mlx-engine-swift", from: "0.82.1"),
+        // mlx-swift from the fleet's fork: 0.33.1 = upstream 0.33.0 with the vendored MLX's M5
+        // head-dim-split attention routes disabled (AB-R-1009, AB-D-0264). This line is the ROOT
+        // declaration when the package builds on its own, so it has to name the fork the engine
+        // names; same package identity as ml-explore's.
+        .package(url: "https://github.com/xocialize/mlx-swift", from: "0.33.1"),
         .package(url: "https://github.com/huggingface/swift-transformers", from: "1.1.6"),
         // KVCache / createAttentionMask / THW come from MLXLMCommon — the same pin
         // qwen3vl-mlx-swift uses. Deliberately NOT MLXLLM or MLXVLM: linking either pulls
         // ModelFactoryRegistry into the host process, where any shared architecture key gets
         // shadowed (the VLM factory is probed first). MLXLMCommon carries no registry.
-        .package(url: "https://github.com/ml-explore/mlx-swift-lm.git", from: "3.31.3"),
+        // 3.33.0 is the first release on mlx-swift 0.33.
+        .package(url: "https://github.com/ml-explore/mlx-swift-lm.git", from: "3.33.0"),
     ],
     targets: [
         .target(

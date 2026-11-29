@@ -22,6 +22,15 @@ public enum MageVLQuant: String, Codable, Sendable, CaseIterable {
         case .int8: return "mlx-community/Mage-VL-8bit"
         }
     }
+
+    /// The same checkpoint in the engine's vocabulary — the `Quant` each `QuantFootprint` on the
+    /// manifest is keyed by.
+    public var engineQuant: Quant {
+        switch self {
+        case .bf16: return .bf16
+        case .int8: return .int8
+        }
+    }
 }
 
 /// Init-time configuration for `MageVLPackage` (C9).
@@ -32,7 +41,10 @@ public struct MageVLConfiguration: PackageConfiguration, ModelStorable, WeightSo
     /// launders its origin.
     public static let repo = "microsoft/Mage-VL"
 
-    public var quant: MageVLQuant
+    /// The checkpoint to serve, in the package's own terms (it selects the repo and the shard
+    /// layout). Named `quant` through 0.4.x; the initializer label and the persisted key still
+    /// are. `quant` is now the same choice as the engine's `Quant` (`QuantConfigured`, below).
+    public var checkpoint: MageVLQuant
 
     /// Visual token budget for the video path. Upstream's own recipe is 4096 *post-merge* tokens
     /// for a 64-frame clip at 256px — i.e. 16384 patches folded 2x2. Kept configurable because
@@ -59,7 +71,7 @@ public struct MageVLConfiguration: PackageConfiguration, ModelStorable, WeightSo
         frameCount: Int = 16,
         modelsRootDirectory: URL? = nil
     ) {
-        self.quant = quant
+        self.checkpoint = quant
         self.visualTokenBudget = visualTokenBudget
         self.frameCount = frameCount
         self.modelsRootDirectory = modelsRootDirectory
@@ -68,12 +80,14 @@ public struct MageVLConfiguration: PackageConfiguration, ModelStorable, WeightSo
     // Hand-written so adding a field to a shipped configuration cannot break persisted
     // registrations: a synthesized decoder would make every new key REQUIRED.
     private enum CodingKeys: String, CodingKey {
-        case quant, visualTokenBudget, frameCount
+        // The key stays `quant`: persisted registrations written by 0.4.x decode unchanged.
+        case checkpoint = "quant"
+        case visualTokenBudget, frameCount
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        quant = try c.decodeIfPresent(MageVLQuant.self, forKey: .quant) ?? .bf16
+        checkpoint = try c.decodeIfPresent(MageVLQuant.self, forKey: .checkpoint) ?? .bf16
         visualTokenBudget = try c.decodeIfPresent(Int.self, forKey: .visualTokenBudget) ?? 4096
         frameCount = try c.decodeIfPresent(Int.self, forKey: .frameCount) ?? 16
         modelsRootDirectory = nil
@@ -96,14 +110,14 @@ public struct MageVLConfiguration: PackageConfiguration, ModelStorable, WeightSo
         // `model.safetensors` and no index. A glob for a file the repo does not have would
         // read as a never-satisfiable source under the MS-2 probe.
         let shardGlobs: [String]
-        switch quant {
+        switch checkpoint {
         case .bf16: shardGlobs = ["model-*.safetensors", "model.safetensors.index.json"]
         case .int8: shardGlobs = ["model.safetensors"]
         }
         return [
             WeightSource(
                 role: "main",
-                repo: quant.repo,
+                repo: checkpoint.repo,
                 revision: nil,
                 matching: shardGlobs + [
                     "config.json",
@@ -136,12 +150,11 @@ extension MageVLConfiguration {
 }
 
 extension MageVLConfiguration: FootprintConfigured {
-    /// The configured checkpoint's floor. `quant` here is the package's own `MageVLQuant`, not the
-    /// engine's `Quant`, so this configuration cannot adopt `QuantConfigured`; without this hint
-    /// the governor falls back to largest-that-fits and charges an int8 registration bf16's 9.5 GB
-    /// on any machine where bf16 fits (and a bf16 registration int8's 5.2 GB where it does not).
+    /// The configured checkpoint's floor. A hint wins over the quant-keyed footprint, so this is
+    /// what the governor charges; the `QuantConfigured` conformance below names the same
+    /// checkpoint's footprint row, so the bytes and the label agree.
     public var residentBytesHint: UInt64? {
-        MageVLFootprint.residentBytes(for: quant)
+        MageVLFootprint.residentBytes(for: checkpoint)
     }
 
     /// The lane reserve, derived from the budget: 6.5 GB at the shipped 4096, the measured chord's
@@ -154,6 +167,20 @@ extension MageVLConfiguration: FootprintConfigured {
     public var activationScalingHint: ActivationScaling? {
         MageVLFootprint.lane(tokens: declaredVisualTokens).scaling
     }
+}
+
+// MARK: - The engine's quant (AB-A-0219)
+
+extension MageVLConfiguration: QuantConfigured {
+    /// The configured checkpoint as the engine's `Quant`, so a resolved lane names its own
+    /// footprint row (`ResolvedLane.quant` / `.footprintQuant` say int8 for the int8 lane) instead
+    /// of falling back to largest-that-fits and labelling every lane bf16. The bytes do not move:
+    /// they come from the `FootprintConfigured` hints either way.
+    ///
+    /// Through 0.4.x `quant` was the stored `MageVLQuant`, which is why the configuration could
+    /// not conform: a type has one property of a name. That value is `checkpoint` now.
+    /// `MageVLConfiguration(quant: .int8)` and `configuration.quant.rawValue` read as before.
+    public var quant: Quant { checkpoint.engineQuant }
 }
 
 extension MageVLConfiguration: WorkloadDeclaring {
