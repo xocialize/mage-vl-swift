@@ -29,12 +29,24 @@ Three-way, on the model's own `examples/dog.jpg`:
 | Preprocessing vs `AutoProcessor` | max\|Δ\| **2.4e-7** on identical decoded pixels |
 | e2e greedy tokens | **48/48 identical** |
 
-> **Measured on mlx-swift 0.31.6.** Since 0.5.0 this package builds on the fleet's mlx-swift
-> 0.33.x fork, and there the same greedy run leaves the reference text: int8 from token 30,
-> bf16 from token 36 of 48 (2026-11-29; both answers still describe the picture). The package's
-> source is not the cause: 0.4.1 and 0.5.0 give identical tokens on the same stack. Whether it is
-> a near-tie flip or a numeric regression is open (AB-T-0701); read the e2e row as 0.31.6's until
-> that closes.
+> **The greedy-token row holds on mlx-swift 0.31.6 and is not a stable property** (AB-T-0701,
+> 2026-11-29). On mlx-swift 0.33.x, which this package builds on since 0.5.0, the same run leaves
+> the reference text at token 30 (int8) and 36 (bf16). That is a near-tie flip, not a regression:
+>
+> - The logits are bf16, so at these magnitudes (17 to 40) they move in steps of 0.125 to 0.25.
+>   At every first differing token, on six images, both quants and four newer stacks, the
+>   reference's top two logits are **tied or one step apart** (margin 0.000 or 0.125). About 8 %
+>   of all steps are that close, so a 128-token greedy run crosses roughly ten of them.
+> - Forced along the 0.31.6 token path, every newer stack picks the same token at 124 to 128 of
+>   128 steps, and each miss is at one of those ties. Top-1 logits differ by 0.25 to 0.875
+>   against a median margin of 1.75; first-step logits agree to cos ≥ 0.9994.
+> - mlx-swift 0.32.3 already flips (int8 at token 30 on this image), upstream 0.33.0 and the
+>   fleet fork's 0.33.1 and 0.33.2 are bit-identical to each other, and every stack is the same
+>   distance from the PyTorch logits at the first step (cos 0.998 to 0.999, max |Δ| 0.6 to 0.95).
+>   So 0.31.6 matching 48/48 was the ties happening to break PyTorch's way.
+>
+> What to gate on instead: forced-path argmax agreement and logit distance, not free-running
+> token identity. Probe, runs and analysis: `/Volumes/DEV_VOL1/Evidence/mage-vl-drift/`.
 
 The residual on the file-input preprocessing path (max\|Δ\| 1.4e-1, cos 0.9999318) is the
 **JPEG decoder** — CoreGraphics vs libjpeg differ by mean 0.56 / max 10 levels. Quantified, not
