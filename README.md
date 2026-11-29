@@ -40,10 +40,11 @@ Three-way, on the model's own `examples/dog.jpg`:
 > - Forced along the 0.31.6 token path, every newer stack picks the same token at 124 to 128 of
 >   128 steps, and each miss is at one of those ties. Top-1 logits differ by 0.25 to 0.875
 >   against a median margin of 1.75; first-step logits agree to cos ≥ 0.9994.
-> - mlx-swift 0.32.3 already flips (int8 at token 30 on this image), upstream 0.33.0 and the
->   fleet fork's 0.33.1 and 0.33.2 are bit-identical to each other, and every stack is the same
->   distance from the PyTorch logits at the first step (cos 0.998 to 0.999, max |Δ| 0.6 to 0.95).
->   So 0.31.6 matching 48/48 was the ties happening to break PyTorch's way.
+> - mlx-swift 0.32.3 already flips (int8 at token 30 on this image), and upstream 0.33.0 and the
+>   fleet fork's 0.33.1 and 0.33.2 are bit-identical to each other. Against the PyTorch logits
+>   (this image only, first step) every stack sits in the same band, cos 0.9977 to 0.9993 and
+>   max |Δ| 0.6 to 0.95, ten times further than the stacks are from each other. So 0.31.6
+>   matching 48/48 was the ties happening to break PyTorch's way.
 >
 > What to gate on instead: forced-path argmax agreement and logit distance, not free-running
 > token identity. Probe, runs and analysis: `/Volumes/DEV_VOL1/Evidence/mage-vl-drift/`.
